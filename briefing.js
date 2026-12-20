@@ -15,6 +15,31 @@ const SCREENING_GROUPS = [
 
 const RECENT_WINDOW_HOURS = 24;
 
+// Libellés donnés au modèle à la place des identifiants techniques, qu'il
+// interprétait de travers ("débris de la mission Fengyun-1C").
+const GROUP_LABELS = {
+  stations: 'stations spatiales',
+  starlink: 'satellites Starlink',
+  'cosmos-1408-debris': 'débris issus de la destruction du satellite Cosmos-1408 (tir antisatellite, 2021)',
+  'fengyun-1c-debris': 'débris issus de la destruction du satellite Fengyun-1C (tir antisatellite, 2007)',
+  'iridium-33-debris': 'débris du satellite Iridium-33 (collision de 2009)',
+  'cosmos-2251-debris': 'débris du satellite Cosmos-2251 (collision de 2009)',
+};
+
+// La consigne du system prompt ne suffit pas avec un petit modèle : toute
+// phrase qui juge la situation (sécurité, danger, état des objets) est retirée
+// avant publication. "collision" seul reste permis (événements de 2009).
+const FORBIDDEN_CLAIMS = [
+  /\b(risques?|dangers?|dangereux|dangereuses?|menaces?|alarmante?s?|inquiétante?s?)\b/i,
+  /\b(sécurité|sécurisée?s?|rassurante?s?)(?![a-zà-ÿ])/i,
+  /(?<![a-zà-ÿ])(état|statut|situation|fonctionnement)\s+(est\s+|reste\s+|demeure\s+)?(normale?|stable|nominale?)\b/i,
+  /\bsous contrôle\b/i,
+  /\b(aucun incident|aucune anomalie|rien à signaler|sans incident|normalement)\b/i,
+];
+
+// En dessous, il ne reste plus assez de texte pour faire un briefing.
+const MIN_BRIEFING_LENGTH = 200;
+
 // Ajouté systématiquement après le contenu généré (IA ou repli), quel que
 // soit ce que le modèle a produit — un modèle "fast" bon marché ne respecte
 // pas toujours fidèlement la consigne du system prompt sur ce point précis,
@@ -70,13 +95,15 @@ export function buildBriefingPrompt(data) {
     'danger, de menace ou de garantie de sécurité (par exemple : risque de collision, pas de danger, situation ' +
     'sous contrôle). Les rapprochements géométriques ne sont PAS des évaluations de risque de collision — ' +
     'décris-les uniquement comme des mesures de distance entre objets, sans qualifier leur dangerosité. ' +
-    'Reste sobre, informatif, sans emphase dramatique.';
+    'Reste sobre, informatif, sans emphase dramatique. N\'affirme rien qui ne figure pas dans les données : ' +
+    'aucun commentaire sur l\'état, le fonctionnement ou la normalité des objets, et pas de conclusion ni de ' +
+    'section de statut.';
 
   const lines = [
     `Date : ${data.date}`,
     `Nombre total d'objets suivis (toutes catégories confondues) : ${data.totalObjects}`,
     'Répartition par catégorie :',
-    ...Object.entries(data.groupCounts).map(([g, n]) => `  - ${g} : ${n} objets`),
+    ...Object.entries(data.groupCounts).map(([g, n]) => `  - ${GROUP_LABELS[g] ?? g} : ${n} objets`),
     `Rapprochements géométriques sous 5 km détectés dans les dernières 24h : ${data.conjunctionsFound}`,
   ];
 
@@ -89,6 +116,40 @@ export function buildBriefingPrompt(data) {
 
   const userPrompt = lines.join('\n');
   return { systemPrompt, userPrompt };
+}
+
+export function removeForbiddenClaims(text) {
+  const isHeading = (line) => /^\s*(#{1,6}\s.*|\*\*[^*]+\*\*:?)\s*$/.test(line);
+  const emptied = new Set();
+
+  const lines = String(text)
+    .split('\n')
+    .map((line, i) => {
+      if (!line.trim()) return line;
+      const kept = line
+        .split(/(?<=[.!?])\s+/)
+        .filter((sentence) => !FORBIDDEN_CLAIMS.some((pattern) => pattern.test(sentence)))
+        .join(' ');
+      if (!kept.trim()) emptied.add(i);
+      return kept;
+    });
+
+  // Retire aussi un titre dont tout le contenu vient d'être supprimé.
+  lines.forEach((line, i) => {
+    if (!isHeading(line)) return;
+    let removed = false;
+    for (let j = i + 1; j < lines.length && !isHeading(lines[j]); j += 1) {
+      if (emptied.has(j)) removed = true;
+      else if (lines[j].trim()) return;
+    }
+    if (removed) emptied.add(i);
+  });
+
+  return lines
+    .filter((_, i) => !emptied.has(i))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 }
 
 export function buildFallbackBriefing(data) {
@@ -128,8 +189,10 @@ export async function generateBriefing(env, { getCachedOrFetchTle, routeChatComp
     env,
   });
 
-  const content = result.ok && result.content ? result.content : buildFallbackBriefing(data);
-  const modelUsed = result.ok && result.content ? `${result.provider}:${result.model}` : 'fallback-template';
+  const generated = result.ok && result.content ? removeForbiddenClaims(result.content) : '';
+  const usable = generated.length >= MIN_BRIEFING_LENGTH;
+  const content = usable ? generated : buildFallbackBriefing(data);
+  const modelUsed = usable ? `${result.provider}:${result.model}` : 'fallback-template';
 
   return { content: `${content}\n\n${MANDATORY_DISCLAIMER}`, modelUsed };
 }
