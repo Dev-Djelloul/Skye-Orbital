@@ -32,7 +32,7 @@ faite**, c'est la priorité immédiate).
 - Worker : `orbital-api` — `https://orbital-api.djelloulabid75.workers.dev`
 - D1 : `digitalblueskye` (partagée avec d'autres projets du même compte —
   tables `objects`, `conjunctions`, `briefings`, `conjunction_runs` +
-  beaucoup d'autres tables non liées à Sky Orbital, ne pas y toucher)
+  beaucoup d'autres tables non liées à Skye Orbital, ne pas y toucher)
 - KV : `TLE_CACHE` (cache TLE, TTL 2h) et `CONJ_KV` (données intermédiaires du
   pipeline de conjonctions, par `run_id`)
 - Queue : `orbital-conjunctions` + DLQ `orbital-conjunctions-dlq`
@@ -59,7 +59,7 @@ migrations/*.sql            Migrations D1, dans l'ordre numéroté
 wrangler.orbital.toml       Config Worker (bindings, cron, queues)
 
 web/index.html              Page unique
-web/style.css               Palette/typo/glassmorphism (redesign "Sky Orbital" — cf. état actuel)
+web/style.css               Palette/typo/glassmorphism (redesign "Skye Orbital" — cf. état actuel)
 web/data.js                 Fetch TLE + parsing + propagation SGP4 (logique pure)
 web/globe.js                Rendu Cesium : primitives, picking, caméra, skybox procédural
 web/passes.js                Calcul des passages (lever/culmination/coucher)

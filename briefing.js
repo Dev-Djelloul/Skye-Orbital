@@ -89,7 +89,7 @@ export async function gatherBriefingData(env, getCachedOrFetchTle) {
 
 export function buildBriefingPrompt(data) {
   const systemPrompt =
-    "Tu es l'assistant narratif de Sky Orbital, un tableau de bord public de suivi de satellites et débris " +
+    "Tu es l'assistant narratif de Skye Orbital, un tableau de bord public de suivi de satellites et débris " +
     "spatiaux. Rédige un briefing quotidien court (120-200 mots), factuel et pédagogique, en français, à partir " +
     'des données fournies. Interdiction stricte : ne jamais employer un vocabulaire de risque de collision, de ' +
     'danger, de menace ou de garantie de sécurité (par exemple : risque de collision, pas de danger, situation ' +
@@ -154,7 +154,7 @@ export function removeForbiddenClaims(text) {
 
 export function buildFallbackBriefing(data) {
   const parts = [
-    `Sky Orbital suit actuellement ${data.totalObjects} objets en orbite basse (stations, Starlink, débris de ` +
+    `Skye Orbital suit actuellement ${data.totalObjects} objets en orbite basse (stations, Starlink, débris de ` +
       'quatre événements de fragmentation connus).',
   ];
 

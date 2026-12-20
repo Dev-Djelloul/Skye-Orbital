@@ -1,6 +1,6 @@
 // Copie vendorisée depuis le projet DigitalBlueSkye
 // (Devspace/Digitalblueskye/cloudflare/completionGuard.js) — dépendance de
-// modelRouter.js, cf. Phase 6 de Sky Orbital.
+// modelRouter.js, cf. Phase 6 de Skye Orbital.
 //
 // Completion Guard — cote serveur, applique APRES qu'un modele a repondu et
 // AVANT l'envoi au frontend. Deux roles :
