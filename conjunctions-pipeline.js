@@ -18,6 +18,10 @@ const GROUPS_FOR_SCREENING = [
   'cosmos-2251-debris',
 ];
 
+// CONJ_KV ne contient que des données intermédiaires d'un run (les résultats
+// vont dans D1) : sans expiration elles s'accumulent et sont facturées.
+const CONJ_KV_TTL = { expirationTtl: 3 * 24 * 60 * 60 };
+
 function todayRunId() {
   return new Date().toISOString().slice(0, 10); // YYYY-MM-DD
 }
@@ -43,7 +47,7 @@ export async function kickoff(env, getCachedOrFetchTle) {
     for (const obj of groupResults[i].objects) rawObjects.push({ ...obj, group });
   });
 
-  await env.CONJ_KV.put(`conj:${runId}:raw`, JSON.stringify(rawObjects));
+  await env.CONJ_KV.put(`conj:${runId}:raw`, JSON.stringify(rawObjects), CONJ_KV_TTL);
 
   const parseChunks = Conj.chunkArray(rawObjects, Conj.PARSE_CHUNK_SIZE);
 
@@ -75,7 +79,7 @@ export async function parseChunk(env, message) {
   const slice = raw.slice(startIdx, endIdx);
   const records = slice.map((o) => Conj.buildRecord(o, o.group)).filter(Boolean);
 
-  await env.CONJ_KV.put(`conj:${runId}:records:${startIdx}`, JSON.stringify(records));
+  await env.CONJ_KV.put(`conj:${runId}:records:${startIdx}`, JSON.stringify(records), CONJ_KV_TTL);
 
   const result = await env.DB.prepare(
     `UPDATE conjunction_runs SET parse_done = parse_done + 1, updated_at = ?
@@ -107,14 +111,14 @@ export async function binAndDispatch(env, message) {
   const pairs = Conj.collectCandidatePairs(bins);
   const uniqueIds = [...Conj.collectUniqueNoradIds(pairs)];
 
-  await env.CONJ_KV.put(`conj:${runId}:pairs`, JSON.stringify(pairs));
+  await env.CONJ_KV.put(`conj:${runId}:pairs`, JSON.stringify(pairs), CONJ_KV_TTL);
 
   const recordsByNorad = new Map(records.map((r) => [r.noradId, r]));
   const precomputeChunks = Conj.chunkArray(uniqueIds, Conj.PRECOMPUTE_CHUNK_SIZE);
 
   for (let i = 0; i < precomputeChunks.length; i++) {
     const chunkRecords = precomputeChunks[i].map((id) => recordsByNorad.get(id));
-    await env.CONJ_KV.put(`conj:${runId}:precompute-input:${i}`, JSON.stringify(chunkRecords));
+    await env.CONJ_KV.put(`conj:${runId}:precompute-input:${i}`, JSON.stringify(chunkRecords), CONJ_KV_TTL);
   }
 
   await env.DB.prepare(
@@ -149,7 +153,8 @@ export async function precomputeChunk(env, message) {
     }
     await env.CONJ_KV.put(
       `conj:${runId}:pos:${rec.noradId}`,
-      JSON.stringify({ name: rec.name, line1: rec.line1, line2: rec.line2, startDate: startDate.toISOString(), flat })
+      JSON.stringify({ name: rec.name, line1: rec.line1, line2: rec.line2, startDate: startDate.toISOString(), flat }),
+      CONJ_KV_TTL
     );
   }
 
