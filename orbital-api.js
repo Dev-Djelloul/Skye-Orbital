@@ -136,12 +136,8 @@ async function handleConjunctionMessage(env, body) {
       return ConjPipeline.parseChunk(env, body);
     case 'bin-and-dispatch':
       return ConjPipeline.binAndDispatch(env, body);
-    case 'precompute-chunk':
-      return ConjPipeline.precomputeChunk(env, body);
-    case 'scan-chunk':
-      return ConjPipeline.scanChunk(env, body);
-    case 'refine-pairs':
-      return ConjPipeline.refinePairs(env, body);
+    case 'scan-window':
+      return ConjPipeline.scanWindow(env, body);
     default:
       throw new Error(`Type de message inconnu: ${body.type}`);
   }

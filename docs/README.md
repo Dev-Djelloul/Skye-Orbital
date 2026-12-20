@@ -49,7 +49,7 @@ Pour une position d’observateur donnée (géolocalisation ou saisie manuelle),
 
 ### ✅ Détection de rapprochements orbitaux
 
-Repérage des paires d’objets dont la distance minimale d’approche passe sous un seuil donné (5 km en production), sur une fenêtre de 72h — pipeline Cloudflare Queues en 4 étapes (parse → bin-and-dispatch → precompute → scan → refine). **Ceci reste un indicateur géométrique indicatif basé sur des données publiques, pas une prédiction de collision opérationnelle** — les vraies analyses de conjonction nécessitent des données de suivi haute précision (matrices de covariance) que les TLE publics ne contiennent pas.
+Repérage des paires d’objets dont la distance minimale d’approche passe sous un seuil donné (5 km en production), sur une fenêtre de 72h — pipeline Cloudflare Queues (parse → bin-and-dispatch → balayage par tranches de 6h, puis affinage). **Ceci reste un indicateur géométrique indicatif basé sur des données publiques, pas une prédiction de collision opérationnelle** — les vraies analyses de conjonction nécessitent des données de suivi haute précision (matrices de covariance) que les TLE publics ne contiennent pas.
 
 ### ✅ Briefing quotidien (IA)
 

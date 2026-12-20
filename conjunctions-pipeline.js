@@ -107,165 +107,86 @@ export async function binAndDispatch(env, message) {
     records = records.concat(chunkRecords);
   }
 
-  const bins = Conj.buildBins(records);
-  const pairs = Conj.collectCandidatePairs(bins);
+  const pairs = Conj.collectCandidatePairs(records);
   const uniqueIds = [...Conj.collectUniqueNoradIds(pairs)];
-
-  await env.CONJ_KV.put(`conj:${runId}:pairs`, JSON.stringify(pairs), CONJ_KV_TTL);
-
   const recordsByNorad = new Map(records.map((r) => [r.noradId, r]));
-  const precomputeChunks = Conj.chunkArray(uniqueIds, Conj.PRECOMPUTE_CHUNK_SIZE);
+  const indexByNorad = new Map(uniqueIds.map((id, i) => [id, i]));
 
-  for (let i = 0; i < precomputeChunks.length; i++) {
-    const chunkRecords = precomputeChunks[i].map((id) => recordsByNorad.get(id));
-    await env.CONJ_KV.put(`conj:${runId}:precompute-input:${i}`, JSON.stringify(chunkRecords), CONJ_KV_TTL);
-  }
+  await env.CONJ_KV.put(
+    `conj:${runId}:screen`,
+    JSON.stringify({
+      objects: uniqueIds.map((id) => {
+        const { noradId, name, line1, line2 } = recordsByNorad.get(id);
+        return { noradId, name, line1, line2 };
+      }),
+      pairs: pairs.map(([a, b]) => [indexByNorad.get(a), indexByNorad.get(b)]),
+    }),
+    CONJ_KV_TTL
+  );
 
   await env.DB.prepare(
     `UPDATE conjunction_runs
-     SET stage = 'precomputing', precompute_total = ?, candidate_pairs = ?, updated_at = ?
+     SET stage = 'scanning', scan_total = ?, scan_done = 0, candidate_pairs = ?, updated_at = ?
      WHERE run_id = ?`
   )
-    .bind(precomputeChunks.length, pairs.length, nowIso(), runId)
+    .bind(Conj.WINDOW_COUNT, pairs.length, nowIso(), runId)
     .run();
 
-  for (let i = 0; i < precomputeChunks.length; i++) {
-    await env.CONJ_QUEUE.send({ type: 'precompute-chunk', runId, chunkIndex: i });
-  }
+  // Une seule heure de départ pour tout le run, transmise de tranche en tranche.
+  await env.CONJ_QUEUE.send({ type: 'scan-window', runId, startMs: Date.now(), windowIndex: 0, hits: [] });
 
-  return { pairs: pairs.length, uniqueIds: uniqueIds.length, precomputeChunks: precomputeChunks.length };
+  return { pairs: pairs.length, uniqueIds: uniqueIds.length };
 }
 
-// --- Étape 4 : precompute-chunk --------------------------------------------
+// --- Étape 4 : scan-window ---------------------------------------------------
 
-export async function precomputeChunk(env, message) {
-  const { runId, chunkIndex } = message;
-  const chunkRecords = JSON.parse(await env.CONJ_KV.get(`conj:${runId}:precompute-input:${chunkIndex}`));
-  const startDate = new Date();
+// Les tranches s'enchaînent une par une et chaque message transporte les
+// rapprochements déjà repérés : pas de compteur ni de lecture KV concurrente.
+export async function scanWindow(env, message) {
+  const { runId, startMs, windowIndex } = message;
+  const { objects, pairs } = JSON.parse(await env.CONJ_KV.get(`conj:${runId}:screen`));
+  const satrecs = objects.map((o) => satellite.twoline2satrec(o.line1, o.line2));
 
-  for (const rec of chunkRecords) {
-    const satrec = satellite.twoline2satrec(rec.line1, rec.line2);
-    const positions = Conj.precomputePositions(satrec, startDate);
-    const flat = [];
-    for (const p of positions) {
-      if (p) flat.push(p.x, p.y, p.z);
-      else flat.push(null, null, null);
-    }
-    await env.CONJ_KV.put(
-      `conj:${runId}:pos:${rec.noradId}`,
-      JSON.stringify({ name: rec.name, line1: rec.line1, line2: rec.line2, startDate: startDate.toISOString(), flat }),
-      CONJ_KV_TTL
-    );
+  const windowMs = (Conj.WINDOW_HOURS * 3600000) / Conj.WINDOW_COUNT;
+  const fromMs = startMs + windowIndex * windowMs;
+  const hits = message.hits.concat(Conj.screenWindow(satrecs, pairs, fromMs, fromMs + windowMs));
+
+  await env.DB.prepare('UPDATE conjunction_runs SET scan_done = ?, updated_at = ? WHERE run_id = ?')
+    .bind(windowIndex + 1, nowIso(), runId)
+    .run();
+
+  if (windowIndex + 1 < Conj.WINDOW_COUNT) {
+    await env.CONJ_QUEUE.send({ type: 'scan-window', runId, startMs, windowIndex: windowIndex + 1, hits });
+    return;
   }
 
-  const result = await env.DB.prepare(
-    `UPDATE conjunction_runs SET precompute_done = precompute_done + 1, updated_at = ?
-     WHERE run_id = ? RETURNING precompute_done, precompute_total`
-  )
-    .bind(nowIso(), runId)
-    .first();
-
-  if (result.precompute_done === result.precompute_total) {
-    const pairs = JSON.parse(await env.CONJ_KV.get(`conj:${runId}:pairs`));
-    const scanChunks = Conj.chunkArray(pairs, Conj.SCAN_CHUNK_SIZE);
-
-    await env.DB.prepare(`UPDATE conjunction_runs SET stage = 'scanning', scan_total = ? WHERE run_id = ?`)
-      .bind(scanChunks.length, runId)
-      .run();
-
-    for (const chunk of scanChunks) {
-      await env.CONJ_QUEUE.send({ type: 'scan-chunk', runId, pairs: chunk });
-    }
-  }
+  await storeConjunctions(env, runId, { objects, pairs, satrecs, hits });
 }
 
-// --- Étape 5 : scan-chunk ----------------------------------------------------
+// --- Étape 5 : affinage et écriture -----------------------------------------
 
-function unflattenPositions(flat) {
-  const positions = [];
-  for (let i = 0; i < flat.length; i += 3) {
-    positions.push(flat[i] == null ? null : { x: flat[i], y: flat[i + 1], z: flat[i + 2] });
-  }
-  return positions;
-}
-
-export async function scanChunk(env, message) {
-  const { runId, pairs } = message;
-  const posCache = new Map();
-
-  const getPositionData = async (noradId) => {
-    if (!posCache.has(noradId)) {
-      const raw = await env.CONJ_KV.get(`conj:${runId}:pos:${noradId}`);
-      posCache.set(noradId, raw ? JSON.parse(raw) : null);
-    }
-    return posCache.get(noradId);
-  };
-
-  const nearMisses = [];
-  for (const [noradA, noradB] of pairs) {
-    const dataA = await getPositionData(noradA);
-    const dataB = await getPositionData(noradB);
-    if (!dataA || !dataB) continue;
-
-    const { minDist, minIndex } = Conj.coarseScanMinDistance(
-      unflattenPositions(dataA.flat),
-      unflattenPositions(dataB.flat)
-    );
-
-    if (minDist < Conj.REFINE_MARGIN_KM) {
-      const approxDate = new Date(
-        new Date(dataA.startDate).getTime() + minIndex * Conj.COARSE_STEP_MINUTES * 60000
-      );
-      nearMisses.push({
-        noradA,
-        noradB,
-        nameA: dataA.name,
-        nameB: dataB.name,
-        lineA1: dataA.line1,
-        lineA2: dataA.line2,
-        lineB1: dataB.line1,
-        lineB2: dataB.line2,
-        approxDate: approxDate.toISOString(),
-      });
-    }
-  }
-
-  if (nearMisses.length > 0) {
-    await env.CONJ_QUEUE.send({ type: 'refine-pairs', runId, nearMisses });
-  }
-
-  const result = await env.DB.prepare(
-    `UPDATE conjunction_runs SET scan_done = scan_done + 1, updated_at = ?
-     WHERE run_id = ? RETURNING scan_done, scan_total`
-  )
-    .bind(nowIso(), runId)
-    .first();
-
-  if (result.scan_done === result.scan_total) {
-    await env.DB.prepare(`UPDATE conjunction_runs SET stage = 'done', updated_at = ? WHERE run_id = ?`)
-      .bind(nowIso(), runId)
-      .run();
-  }
-}
-
-// --- Étape 6 : refine-pairs --------------------------------------------------
-
-export async function refinePairs(env, message) {
-  const { nearMisses } = message;
-  const now = nowIso();
-
-  const statements = [];
-  for (const nm of nearMisses) {
-    const satrecA = satellite.twoline2satrec(nm.lineA1, nm.lineA2);
-    const satrecB = satellite.twoline2satrec(nm.lineB1, nm.lineB2);
-    const refined = Conj.refineTca(satrecA, satrecB, new Date(nm.approxDate));
-
+async function storeConjunctions(env, runId, { objects, pairs, satrecs, hits }) {
+  // Une ligne par paire : son passage le plus proche sur les 72h.
+  const closest = new Map();
+  for (const [k, ms] of hits) {
+    const [a, b] = pairs[k];
+    const refined = Conj.refineTca(satrecs[a], satrecs[b], new Date(ms));
     if (refined.distanceKm >= Conj.DANGER_THRESHOLD_KM) continue;
+    if (!closest.has(k) || refined.distanceKm < closest.get(k).distanceKm) closest.set(k, refined);
+  }
 
-    const epochA = Conj.parseTleEpochDate(nm.lineA1);
-    const epochB = Conj.parseTleEpochDate(nm.lineB1);
+  const run = await env.DB.prepare('SELECT started_at FROM conjunction_runs WHERE run_id = ?').bind(runId).first();
+  const computedAt = run.started_at;
+
+  // La suppression préalable rend un message rejoué sans effet de doublon.
+  const statements = [env.DB.prepare('DELETE FROM conjunctions WHERE computed_at = ?').bind(computedAt)];
+
+  for (const [k, refined] of closest) {
+    const [a, b] = pairs[k].map((i) => objects[i]);
     const tleAgeHours =
-      (Date.now() - epochA.getTime() + (Date.now() - epochB.getTime())) / 2 / 3600000;
+      (Date.now() - Conj.parseTleEpochDate(a.line1).getTime() + (Date.now() - Conj.parseTleEpochDate(b.line1).getTime())) /
+      2 /
+      3600000;
 
     statements.push(
       env.DB.prepare(
@@ -273,20 +194,21 @@ export async function refinePairs(env, message) {
            (object_a, object_b, object_a_name, object_b_name, tca, min_distance, rel_velocity, computed_at, tle_age_hours)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).bind(
-        nm.noradA,
-        nm.noradB,
-        nm.nameA,
-        nm.nameB,
+        a.noradId,
+        b.noradId,
+        a.name,
+        b.name,
         refined.date.toISOString(),
         refined.distanceKm,
         refined.relVelocityKmS,
-        now,
+        computedAt,
         tleAgeHours
       )
     );
   }
 
-  if (statements.length > 0) {
-    await env.DB.batch(statements);
-  }
+  await env.DB.batch(statements);
+  await env.DB.prepare(`UPDATE conjunction_runs SET stage = 'done', updated_at = ? WHERE run_id = ?`)
+    .bind(nowIso(), runId)
+    .run();
 }

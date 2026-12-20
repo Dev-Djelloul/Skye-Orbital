@@ -8,20 +8,14 @@ export const EARTH_RADIUS_KM = 6378.137;
 
 export const ALT_MARGIN_KM = 10;
 export const INCL_MARGIN_DEG = 2;
-export const BIN_WIDTH_KM = 50;
-export const COARSE_STEP_MINUTES = 10;
+export const COARSE_STEP_SECONDS = 60; // pas du balayage ; la distance est interpolée entre deux pas
 export const WINDOW_HOURS = 72;
-export const REFINE_MARGIN_KM = 25; // seuil pour déclencher l'affinage fin du TCA
+export const WINDOW_COUNT = 12; // tranches de 6h, un message Queue par tranche
+// Seuil du balayage avant affinage. L'interpolation linéaire entre deux pas de
+// 60s se trompe au plus d'environ 8 km en orbite basse : 5 km + 10 km de marge.
+export const PREFILTER_KM = 15;
 export const DANGER_THRESHOLD_KM = 5; // seuil de rapprochement retenu (cf. spec)
-// Tailles de lot dimensionnées sur des mesures à froid (process Node neuf,
-// JIT non préchauffé) — le scénario réaliste pour l'exécution d'un message
-// de Queue, plutôt que sur des mesures "à chaud" après des dizaines de
-// milliers d'appels dans le même process, bien plus optimistes (~4x).
-// À ajuster si besoin après observation des métriques CPU réelles en prod.
-export const PARSE_CHUNK_SIZE = 200; // ~34µs/objet à froid -> ~6.8ms
-export const PRECOMPUTE_CHUNK_SIZE = 5; // ~1.55ms/objet à froid -> ~7.75ms
-export const SCAN_CHUNK_SIZE = 400; // ~17.5µs/paire à froid -> ~7ms
-export const REFINE_CHUNK_SIZE = 5; // ~1.2ms/paire à froid -> ~6ms
+export const PARSE_CHUNK_SIZE = 200;
 
 export function parseNoradId(line1) {
   return Number.parseInt(line1.substring(2, 7), 10);
@@ -64,21 +58,6 @@ export function buildRecord(obj, group) {
   };
 }
 
-export function binIndexForAltitude(altKm) {
-  return Math.floor(altKm / BIN_WIDTH_KM);
-}
-
-// Regroupe des enregistrements par bande d'altitude de périgée (clé = index de bande).
-export function buildBins(records) {
-  const bins = new Map();
-  for (const r of records) {
-    const idx = binIndexForAltitude(r.perigeeAlt);
-    if (!bins.has(idx)) bins.set(idx, []);
-    bins.get(idx).push(r);
-  }
-  return bins;
-}
-
 export function chunkArray(items, size) {
   const chunks = [];
   for (let i = 0; i < items.length; i += size) {
@@ -104,77 +83,24 @@ export function isCandidatePair(a, b) {
   return altitudeOverlap(a, b) && inclinationClose(a, b);
 }
 
-// Précalcule les positions ECI (km) d'un satrec sur la fenêtre de screening,
-// à résolution fixe — le coût de propagation est ainsi payé une seule fois
-// par objet, jamais recalculé par paire.
-export function precomputePositions(satrec, startDate, stepMinutes = COARSE_STEP_MINUTES, windowHours = WINDOW_HOURS) {
-  const totalSteps = Math.floor((windowHours * 60) / stepMinutes);
-  const positions = new Array(totalSteps + 1);
-  for (let i = 0; i <= totalSteps; i++) {
-    const date = new Date(startDate.getTime() + i * stepMinutes * 60000);
-    const pv = satellite.propagate(satrec, date);
-    positions[i] = pv?.position ?? null;
-  }
-  return positions;
-}
-
 export function distanceKm(p1, p2) {
   return Math.hypot(p1.x - p2.x, p1.y - p2.y, p1.z - p2.z);
 }
 
-// Balayage grossier à partir de positions déjà précalculées (pas de nouvel
-// appel SGP4 ici) : distance minimale observée + index de l'échantillon.
-export function coarseScanMinDistance(positionsA, positionsB) {
-  let minDist = Number.POSITIVE_INFINITY;
-  let minIndex = -1;
-  const len = Math.min(positionsA.length, positionsB.length);
-  for (let i = 0; i < len; i++) {
-    const pa = positionsA[i];
-    const pb = positionsB[i];
-    if (!pa || !pb) continue;
-    const d = distanceKm(pa, pb);
-    if (d < minDist) {
-      minDist = d;
-      minIndex = i;
-    }
-  }
-  return { minDist, minIndex };
-}
-
-// Énumère les paires candidates à partir des bandes d'altitude (chaque bande
-// comparée à elle-même et à la bande immédiatement supérieure, pour ne pas
-// manquer les chevauchements en bordure — chaque paire n'est ainsi produite
-// qu'une seule fois). Ne retourne que des paires de NORAD ID : bon marché à
-// énumérer même à plusieurs dizaines de milliers, contrairement à des
-// enregistrements complets par paire.
-export function collectCandidatePairs(bins) {
+// Énumère toutes les paires candidates : objets triés par périgée, chacun
+// comparé à ceux dont le périgée reste sous son apogée. Couvre aussi les
+// orbites elliptiques, dont la plage d'altitude dépasse largement le périgée.
+export function collectCandidatePairs(records) {
+  const sorted = [...records].sort((a, b) => a.perigeeAlt - b.perigeeAlt);
   const pairs = [];
-  const sortedBinIds = [...bins.keys()].sort((a, b) => a - b);
-
-  for (const binId of sortedBinIds) {
-    const own = bins.get(binId) ?? [];
-    const neighbor = bins.get(binId + 1) ?? [];
-    collectPairsWithin(own, pairs);
-    collectPairsAcross(own, neighbor, pairs);
+  for (let i = 0; i < sorted.length; i++) {
+    const a = sorted[i];
+    const ceiling = a.apogeeAlt + ALT_MARGIN_KM;
+    for (let j = i + 1; j < sorted.length && sorted[j].perigeeAlt <= ceiling; j++) {
+      if (isCandidatePair(a, sorted[j])) pairs.push([a.noradId, sorted[j].noradId]);
+    }
   }
-
   return pairs;
-}
-
-function collectPairsWithin(records, pairs) {
-  for (let i = 0; i < records.length; i++) {
-    for (let j = i + 1; j < records.length; j++) {
-      if (isCandidatePair(records[i], records[j])) pairs.push([records[i].noradId, records[j].noradId]);
-    }
-  }
-}
-
-function collectPairsAcross(recordsA, recordsB, pairs) {
-  for (const a of recordsA) {
-    for (const b of recordsB) {
-      if (isCandidatePair(a, b)) pairs.push([a.noradId, b.noradId]);
-    }
-  }
 }
 
 export function collectUniqueNoradIds(pairs) {
@@ -186,10 +112,75 @@ export function collectUniqueNoradIds(pairs) {
   return ids;
 }
 
+// Balaie une tranche de temps pour toutes les paires à la fois : chaque objet
+// n'est propagé qu'une fois par pas, et tous au même instant. Entre deux pas,
+// le mouvement relatif est supposé rectiligne, ce qui donne la distance
+// minimale même quand les objets se croisent à plus de 10 km/s.
+// `pairs` contient des index dans `satrecs`. Retourne un instant par épisode de
+// rapprochement sous PREFILTER_KM : [index de paire, instant en ms].
+export function screenWindow(satrecs, pairs, startMs, endMs, stepSeconds = COARSE_STEP_SECONDS) {
+  const stepMs = stepSeconds * 1000;
+  const steps = Math.ceil((endMs - startMs) / stepMs);
+  const count = satrecs.length;
+  let previous = new Float64Array(count * 3);
+  let current = new Float64Array(count * 3);
+
+  const propagateAll = (target, ms) => {
+    const date = new Date(ms);
+    for (let i = 0; i < count; i++) {
+      const position = satellite.propagate(satrecs[i], date)?.position;
+      // NaN (objet retombé, TLE inexploitable) ne passe aucun seuil.
+      target[3 * i] = position ? position.x : NaN;
+      target[3 * i + 1] = position ? position.y : NaN;
+      target[3 * i + 2] = position ? position.z : NaN;
+    }
+  };
+
+  const hits = [];
+  const episodes = new Map(); // index de paire -> { distance, ms }
+  propagateAll(previous, startMs);
+
+  for (let step = 1; step <= steps; step++) {
+    propagateAll(current, startMs + step * stepMs);
+
+    for (let k = 0; k < pairs.length; k++) {
+      const a = 3 * pairs[k][0];
+      const b = 3 * pairs[k][1];
+      const x = previous[a] - previous[b];
+      const y = previous[a + 1] - previous[b + 1];
+      const z = previous[a + 2] - previous[b + 2];
+      const dx = current[a] - current[b] - x;
+      const dy = current[a + 1] - current[b + 1] - y;
+      const dz = current[a + 2] - current[b + 2] - z;
+      const lengthSq = dx * dx + dy * dy + dz * dz;
+      let u = lengthSq ? -(x * dx + y * dy + z * dz) / lengthSq : 0;
+      u = u < 0 ? 0 : u > 1 ? 1 : u;
+      const cx = x + u * dx;
+      const cy = y + u * dy;
+      const cz = z + u * dz;
+      const distance = Math.sqrt(cx * cx + cy * cy + cz * cz);
+
+      const episode = episodes.get(k);
+      if (distance < PREFILTER_KM) {
+        const ms = Math.round(startMs + (step - 1 + u) * stepMs);
+        if (!episode) episodes.set(k, { distance, ms });
+        else if (distance < episode.distance) Object.assign(episode, { distance, ms });
+      } else if (episode) {
+        hits.push([k, episode.ms]);
+        episodes.delete(k);
+      }
+    }
+    [previous, current] = [current, previous];
+  }
+
+  for (const [k, episode] of episodes) hits.push([k, episode.ms]);
+  return hits;
+}
+
 // Affine le TCA autour d'un instant approximatif par resserrement successif
 // de la fenêtre de recherche (quelques centaines de propagations, réservé
 // aux paires qui ont déjà passé le filtre grossier).
-export function refineTca(satrecA, satrecB, approxDate, initialHalfWindowMinutes = COARSE_STEP_MINUTES) {
+export function refineTca(satrecA, satrecB, approxDate, initialHalfWindowMinutes = COARSE_STEP_SECONDS / 60) {
   const ROUNDS = 4;
   const SAMPLES_PER_ROUND = 20;
 

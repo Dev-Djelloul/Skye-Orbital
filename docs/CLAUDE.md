@@ -36,9 +36,8 @@ faite**, c'est la priorité immédiate).
 - KV : `TLE_CACHE` (cache TLE, TTL 2h) et `CONJ_KV` (données intermédiaires du
   pipeline de conjonctions, par `run_id`)
 - Queue : `orbital-conjunctions` + DLQ `orbital-conjunctions-dlq`
-  (`max_batch_size: 1` — le budget CPU de chaque étape est dimensionné pour
-  UN message par invocation, ne pas relever ce paramètre sans revoir les
-  tailles de lot dans `conjunctions.js`)
+  (`max_batch_size: 1` — UN message par invocation, une tranche de balayage
+  consomme environ 1 à 2 s de CPU)
 - Cron : `0 */2 * * *` (rafraîchissement TLE), `0 3 * * *` (kickoff
   conjonctions), `30 3 * * *` (briefing quotidien)
 - Workers AI : binding `AI`, utilisé uniquement en tier `fast`
@@ -72,9 +71,8 @@ web/app.js                  Orchestration frontend : état, filtres, recherche, 
 2. Visualisation — carte 2D puis remplacée par globe 3D CesiumJS (voir phase suivante)
 3. Montée en volume — 13 400+ objets (stations + starlink + 4 groupes de débris), filtres
 4. Prédiction de passages
-5. Détection de rapprochements orbitaux — pipeline Queue en 4 étapes (parse → bin-and-dispatch →
-   precompute → scan → refine), seuil de production **5 km**, testé avec un contrôle positif à 50 km
-   (200 rapprochements distincts trouvés, seuil restauré ensuite)
+5. Détection de rapprochements orbitaux — pipeline Queue en 3 étapes (parse → bin-and-dispatch →
+   scan-window ×12, puis affinage dans le dernier message), seuil de production **5 km**
 6. Couche narrative IA — briefing quotidien (tier `fast`, Workers AI). Fiches contextuelles et
    recherche en langage naturel **reportées** (pas de clé API configurée / complexité)
 
@@ -83,12 +81,14 @@ web/app.js                  Orchestration frontend : état, filtres, recherche, 
 - **CelesTrak** : throttling/522 observés en interrogeant trop vite après un
   premier appel réussi sur le même groupe. Toujours vérifier le cache KV
   avant de refetch.
-- **Limite CPU Workers** : confirmée empiriquement à 10ms/invocation (plan
-  gratuit). Toutes les tailles de lot du pipeline de conjonctions sont
-  dimensionnées sur des **mesures à froid** (process Node neuf, JIT non
-  préchauffé) — les mesures "à chaud" dans un process qui tourne depuis
-  longtemps sont ~4x trop optimistes, ne pas s'y fier pour du dimensionnement
-  Cloudflare.
+- **Limite CPU Workers** : la limite de 10ms (plan gratuit) observée au début
+  ne s'applique plus : le compte est sur l'offre payante (30s de CPU par
+  message Queue par défaut).
+- **Balayage des conjonctions** : les objets se croisent à plus de 10 km/s.
+  Ne jamais comparer des positions échantillonnées sans interpoler entre deux
+  pas, et toujours au même instant pour les deux objets. L'ancienne version
+  (un point toutes les 10 min, une heure de départ par lot) ne trouvait
+  presque rien. Vérifier tout changement contre un balayage à pas de 5s.
 - **Filtrage grossier des conjonctions** : un simple filtre altitude+
   inclinaison ne suffit pas — les nuages de débris et les constellations
   s'auto-regroupent en éléments orbitaux (jusqu'à 65% de paires non filtrées
