@@ -526,13 +526,13 @@ function renderPasses(passes) {
     .map(
       (p) => `
         <tr>
-          <td>${formatTime(p.riseDate)}</td>
-          <td>${p.riseAzimuthDeg.toFixed(0)}°</td>
-          <td>${formatTime(p.maxElevationDate)}</td>
-          <td>${p.maxElevationDeg.toFixed(1)}°</td>
-          <td>${p.maxElevationAzimuthDeg.toFixed(0)}°</td>
-          <td>${formatTime(p.setDate)}</td>
-          <td>${p.setAzimuthDeg.toFixed(0)}°</td>
+          <td data-label="Lever">${formatTime(p.riseDate)}</td>
+          <td data-label="Azimut au lever">${p.riseAzimuthDeg.toFixed(0)}°</td>
+          <td data-label="Culmination">${formatTime(p.maxElevationDate)}</td>
+          <td data-label="Élévation max.">${p.maxElevationDeg.toFixed(1)}°</td>
+          <td data-label="Azimut à la culmination">${p.maxElevationAzimuthDeg.toFixed(0)}°</td>
+          <td data-label="Coucher">${formatTime(p.setDate)}</td>
+          <td data-label="Azimut au coucher">${p.setAzimuthDeg.toFixed(0)}°</td>
         </tr>
       `
     )
