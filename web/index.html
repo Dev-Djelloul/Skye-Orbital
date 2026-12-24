@@ -42,10 +42,13 @@
     <div id="globeWrap">
       <div id="cesiumContainer"></div>
       <div id="filterPanel">
-        <label><input type="checkbox" id="filter-active" checked /> Actifs (Starlink)</label>
-        <label><input type="checkbox" id="filter-stations" checked /> Stations</label>
-        <label><input type="checkbox" id="filter-debris" checked /> Débris</label>
-        <div id="debrisEvents"></div>
+        <button id="filterToggle" type="button" aria-expanded="false" aria-controls="filterBody">Filtres</button>
+        <div id="filterBody">
+          <label><input type="checkbox" id="filter-active" checked /> Actifs (Starlink)</label>
+          <label><input type="checkbox" id="filter-stations" checked /> Stations</label>
+          <label><input type="checkbox" id="filter-debris" checked /> Débris</label>
+          <div id="debrisEvents"></div>
+        </div>
       </div>
       <div id="loader">
         <div class="spinner"></div>
