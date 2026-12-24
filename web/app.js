@@ -135,6 +135,13 @@ function buildFilterPanel() {
 }
 
 function wireFilterEvents() {
+  // Bouton visible uniquement sur petit écran (cf. style.css) : le panneau y
+  // est replié par défaut pour ne pas masquer le globe.
+  const filterToggle = document.getElementById('filterToggle');
+  filterToggle.addEventListener('click', () => {
+    const open = document.getElementById('filterPanel').classList.toggle('open');
+    filterToggle.setAttribute('aria-expanded', String(open));
+  });
   document.getElementById('filter-active').addEventListener('change', (e) => {
     state.filters.active = e.target.checked;
   });
@@ -287,12 +294,12 @@ function renderConjunctions(conjunctions) {
     .map(
       (c) => `
         <tr>
-          <td>${escapeHtml(c.object_a_name ?? String(c.object_a))} (${c.object_a})</td>
-          <td>${escapeHtml(c.object_b_name ?? String(c.object_b))} (${c.object_b})</td>
-          <td>${new Date(c.tca).toLocaleString('fr-FR')}</td>
-          <td>${c.min_distance.toFixed(2)} km</td>
-          <td>${c.rel_velocity != null ? c.rel_velocity.toFixed(2) + ' km/s' : '—'}</td>
-          <td>${c.tle_age_hours != null ? c.tle_age_hours.toFixed(1) + ' h' : '—'}</td>
+          <td data-label="Objet A">${escapeHtml(c.object_a_name ?? String(c.object_a))} (${c.object_a})</td>
+          <td data-label="Objet B">${escapeHtml(c.object_b_name ?? String(c.object_b))} (${c.object_b})</td>
+          <td data-label="Rapprochement max.">${new Date(c.tca).toLocaleString('fr-FR')}</td>
+          <td data-label="Distance min.">${c.min_distance.toFixed(2)} km</td>
+          <td data-label="Vitesse relative">${c.rel_velocity != null ? c.rel_velocity.toFixed(2) + ' km/s' : '—'}</td>
+          <td data-label="Âge TLE moyen">${c.tle_age_hours != null ? c.tle_age_hours.toFixed(1) + ' h' : '—'}</td>
         </tr>
       `
     )
@@ -519,13 +526,13 @@ function renderPasses(passes) {
     .map(
       (p) => `
         <tr>
-          <td>${formatTime(p.riseDate)}</td>
-          <td>${p.riseAzimuthDeg.toFixed(0)}°</td>
-          <td>${formatTime(p.maxElevationDate)}</td>
-          <td>${p.maxElevationDeg.toFixed(1)}°</td>
-          <td>${p.maxElevationAzimuthDeg.toFixed(0)}°</td>
-          <td>${formatTime(p.setDate)}</td>
-          <td>${p.setAzimuthDeg.toFixed(0)}°</td>
+          <td data-label="Lever">${formatTime(p.riseDate)}</td>
+          <td data-label="Azimut au lever">${p.riseAzimuthDeg.toFixed(0)}°</td>
+          <td data-label="Culmination">${formatTime(p.maxElevationDate)}</td>
+          <td data-label="Élévation max.">${p.maxElevationDeg.toFixed(1)}°</td>
+          <td data-label="Azimut à la culmination">${p.maxElevationAzimuthDeg.toFixed(0)}°</td>
+          <td data-label="Coucher">${formatTime(p.setDate)}</td>
+          <td data-label="Azimut au coucher">${p.setAzimuthDeg.toFixed(0)}°</td>
         </tr>
       `
     )
@@ -576,7 +583,12 @@ function updateStatus(now, visibleCount) {
   const ages = Object.values(state.fetchedAtByGroup).map((iso) => now - new Date(iso));
   const oldestAgeMs = ages.length > 0 ? Math.max(...ages) : null;
   const ageText = oldestAgeMs !== null ? Data.formatDuration(oldestAgeMs) : '?';
-  statusEl.textContent = `${visibleCount}/${state.satellites.length} objets affichés · lot le plus ancien il y a ${ageText} · ${now.toISOString()}`;
+  // Découpé en <span> pour que le CSS puisse masquer les détails secondaires
+  // sur petit écran. Uniquement des nombres et des textes générés ici.
+  statusEl.innerHTML =
+    `${visibleCount}/${state.satellites.length} objets<span class="status-extra"> affichés</span>` +
+    ` · <span class="status-extra">lot le plus ancien </span><span class="status-age">il y a ${ageText}</span>` +
+    `<span class="status-extra"> · ${now.toISOString()}</span>`;
 }
 
 let lastRenderedNoradId;
