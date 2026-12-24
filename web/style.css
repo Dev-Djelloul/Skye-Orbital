@@ -445,7 +445,8 @@ main {
   font-family: var(--font-ui);
 }
 
-#observerPanel button {
+#observerPanel button,
+#passesToggle {
   width: 100%;
   padding: 0.45rem;
   background: rgba(56, 225, 242, 0.1);
@@ -457,13 +458,23 @@ main {
   transition: background var(--transition-fast) ease, color var(--transition-fast) ease;
 }
 
-#observerPanel button:hover {
+#observerPanel button:hover,
+#passesToggle:hover {
   background: var(--cyan-active);
   color: #04141c;
 }
 
 .table-scroll {
   overflow-x: auto;
+}
+
+#passesToggle {
+  margin-top: 0.6rem;
+}
+
+/* `display` explicite ci-dessus : sans cette règle, [hidden] serait ignoré. */
+#passesToggle[hidden] {
+  display: none;
 }
 
 #passesSection table {
@@ -1002,7 +1013,7 @@ main {
   }
 
   #detail {
-    width: 280px;
+    width: 300px;
   }
 }
 
@@ -1018,7 +1029,8 @@ main {
   #conjunctionsBtn,
   #briefingBtn,
   #observerPanel input[type='number'],
-  #observerPanel button {
+  #observerPanel button,
+  #passesToggle {
     min-height: 40px;
   }
 }
@@ -1047,29 +1059,67 @@ main {
     display: block;
   }
 
+  /* 3 lignes par passage : étape + heure | élévation | azimut. */
   #passesSection tr {
-    margin-bottom: 0.6rem;
-    padding: 0.4rem 0.6rem;
+    display: grid;
+    grid-template-columns: 1fr 4.8em 4.4em;
+    gap: 0.25rem 0.3rem;
+    margin-bottom: 0.5rem;
+    padding: 0.45rem 0.6rem;
     border: 1px solid var(--hairline);
     border-radius: 8px;
-    font-size: 0.8rem;
+    font-size: 0.76rem;
   }
 
   #passesSection td,
   #passesSection td:first-child {
-    display: flex;
-    justify-content: space-between;
-    gap: 0.75rem;
-    padding: 0.2rem 0;
+    padding: 0;
     border-bottom: 0;
-    white-space: normal;
     text-align: right;
   }
 
   #passesSection td::before {
-    content: attr(data-label);
+    content: attr(data-label) ' ';
     color: var(--muted);
     font-family: var(--font-ui);
+  }
+
+  /* Cellules « heure » (Lever, Culmination, Coucher) : 1re colonne. */
+  #passesSection td:nth-child(1),
+  #passesSection td:nth-child(3),
+  #passesSection td:nth-child(6) {
+    display: flex;
+    /* `pre` conserve l'espace entre la date et l'heure. */
+    white-space: pre;
+    justify-content: flex-end;
+    grid-column: 1;
+  }
+
+  /* Libellé à gauche, date et heure regroupées à droite. */
+  #passesSection td:nth-child(1)::before,
+  #passesSection td:nth-child(3)::before,
+  #passesSection td:nth-child(6)::before {
+    margin-right: auto;
+    padding-right: 0.4rem;
+  }
+
+  #passesSection td:nth-child(3) .pass-date,
+  #passesSection td:nth-child(6) .pass-date {
+    display: none;
+  }
+
+  #passesSection td:nth-child(4) {
+    grid-column: 2;
+  }
+
+  #passesSection td:nth-child(2),
+  #passesSection td:nth-child(5),
+  #passesSection td:nth-child(7) {
+    grid-column: 3;
+  }
+
+  #passesSection td[colspan] {
+    grid-column: 1 / -1;
     text-align: left;
   }
 }

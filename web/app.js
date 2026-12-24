@@ -6,6 +6,7 @@ import { getStationMetadata } from './station-metadata.js';
 const REFRESH_MS = 1000;
 const PASSES_REFRESH_MS = 60000;
 const MAX_SEARCH_RESULTS = 20;
+const PASSES_PREVIEW = 5;
 
 const statusEl = document.getElementById('status');
 const objectDetailEl = document.getElementById('objectDetail');
@@ -17,6 +18,7 @@ const obsGeolocateBtn = document.getElementById('obsGeolocate');
 const obsStatusEl = document.getElementById('obsStatus');
 const passesSectionEl = document.getElementById('passesSection');
 const passesTableBodyEl = document.getElementById('passesTableBody');
+const passesToggleBtn = document.getElementById('passesToggle');
 const searchInput = document.getElementById('searchInput');
 const searchResultsEl = document.getElementById('searchResults');
 const searchBoxEl = document.getElementById('searchBox');
@@ -55,6 +57,7 @@ async function init() {
   buildFilterPanel();
   wireFilterEvents();
   wireObserverEvents();
+  wirePassesToggle();
   wireSearchEvents();
   wireConjunctionsModal();
   wireBriefingModal();
@@ -514,38 +517,68 @@ function recomputePasses() {
   renderPasses(passes);
 }
 
+// Dernière liste calculée + état « déplié ». L'état survit au recalcul
+// périodique (PASSES_REFRESH_MS) mais repart replié quand on change d'objet.
+let currentPasses = [];
+let passesExpanded = false;
+let passesNoradId = null;
+
+function wirePassesToggle() {
+  passesToggleBtn.addEventListener('click', () => {
+    passesExpanded = !passesExpanded;
+    drawPasses();
+    // Au repli, la liste raccourcit : on ramène la section sous les yeux.
+    if (!passesExpanded) passesSectionEl.scrollIntoView({ block: 'nearest' });
+  });
+}
+
 function renderPasses(passes) {
   passesSectionEl.hidden = false;
+  currentPasses = passes;
+  if (passesNoradId !== state.selectedNoradId) {
+    passesNoradId = state.selectedNoradId;
+    passesExpanded = false;
+  }
+  drawPasses();
+}
 
-  if (passes.length === 0) {
+function drawPasses() {
+  const hiddenCount = currentPasses.length - PASSES_PREVIEW;
+  passesToggleBtn.hidden = hiddenCount <= 0;
+  passesToggleBtn.setAttribute('aria-expanded', String(passesExpanded));
+  passesToggleBtn.textContent = passesExpanded
+    ? 'Voir moins'
+    : `Voir plus (${hiddenCount} passage${hiddenCount > 1 ? 's' : ''})`;
+
+  if (currentPasses.length === 0) {
     passesTableBodyEl.innerHTML = '<tr><td colspan="7">Aucun passage sur les 72 prochaines heures.</td></tr>';
     return;
   }
 
-  passesTableBodyEl.innerHTML = passes
+  const shown = passesExpanded ? currentPasses : currentPasses.slice(0, PASSES_PREVIEW);
+  passesTableBodyEl.innerHTML = shown
     .map(
       (p) => `
         <tr>
           <td data-label="Lever">${formatTime(p.riseDate)}</td>
-          <td data-label="Azimut au lever">${p.riseAzimuthDeg.toFixed(0)}°</td>
+          <td data-label="az.">${p.riseAzimuthDeg.toFixed(0)}°</td>
           <td data-label="Culmination">${formatTime(p.maxElevationDate)}</td>
-          <td data-label="Élévation max.">${p.maxElevationDeg.toFixed(1)}°</td>
-          <td data-label="Azimut à la culmination">${p.maxElevationAzimuthDeg.toFixed(0)}°</td>
+          <td data-label="él.">${p.maxElevationDeg.toFixed(1)}°</td>
+          <td data-label="az.">${p.maxElevationAzimuthDeg.toFixed(0)}°</td>
           <td data-label="Coucher">${formatTime(p.setDate)}</td>
-          <td data-label="Azimut au coucher">${p.setAzimuthDeg.toFixed(0)}°</td>
+          <td data-label="az.">${p.setAzimuthDeg.toFixed(0)}°</td>
         </tr>
       `
     )
     .join('');
 }
 
+// La date est dans son propre <span> : les cartes ne l'affichent que sur la
+// ligne « Lever » (cf. style.css).
 function formatTime(date) {
-  return date.toLocaleString('fr-FR', {
-    day: '2-digit',
-    month: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+  const day = date.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' });
+  const time = date.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+  return `<span class="pass-date">${day} </span>${time}`;
 }
 
 function tick() {
